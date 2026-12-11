@@ -1,13 +1,13 @@
 """Batch intake for resolver logs.
 
 One log line carries four facts between semicolons:
-``stamp;client;qname;qtype``.  The feed is written by the resolver itself, so
-the framing is the only part that still goes wrong now and then: a line that
-splits into four parts is taken, and the facts inside are trusted as they
-arrive.
+``stamp;client;qname;qtype``.  A line is taken only when the framing and every
+fact survives the same reading the reference applies: a thirteen digit stamp
+inside the accepted window, a dotted quad client, a lower cased name of at
+most 253 characters whose labels are at most 63 characters and start and end
+with a letter or digit, and a type from :data:`QTYPES`.
 
-Intake charges four units for the framing plus two per field it walks, which is
-what a careful reader of a batch is worth.
+Intake charges one unit to frame a line and one unit for every field it walks.
 """
 
 from __future__ import annotations
@@ -28,7 +28,7 @@ _QUAD = re.compile(r"^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$")
 def score_of(blob):
     """Standing of the leftmost label on an integer scale."""
     distinct = len(set(blob))
-    span = len(blob) // 6
+    span = min(len(blob), 48) // 6
     return distinct * 3 + span * 2
 
 
@@ -57,34 +57,36 @@ def parse(lines, budget=None):
         reasons[code] = reasons.get(code, 0) + 1
 
     for line in lines:
-        budget.spend(4)
+        budget.spend(1)
         text = line.strip()
         parts = text.split(";")
         if len(parts) != 4:
             refuse("bad_fields")
             continue
         stamp_text, client, qname, qtype = parts
-        budget.spend(2)
-        if not stamp_text.isdigit():
+        budget.spend(4)
+        if len(stamp_text) != 13 or not stamp_text.isdigit():
             refuse("bad_stamp")
             continue
-        budget.spend(2)
-        if not _QUAD.match(client):
+        stamp = int(stamp_text)
+        if not STAMP_MIN <= stamp <= STAMP_MAX:
+            refuse("bad_stamp")
+            continue
+        if not _quad_ok(client):
             refuse("bad_client")
             continue
-        budget.spend(2)
-        if "." not in qname or " " in qname:
+        qname = qname.lower()
+        if not _name_ok(qname):
             refuse("bad_qname")
             continue
-        budget.spend(2)
-        if not qtype:
+        if qtype not in QTYPES:
             refuse("bad_qtype")
             continue
         blob = qname.split(".", 1)[0]
         records.append(
             {
                 "id": len(records),
-                "stamp": int(stamp_text),
+                "stamp": stamp,
                 "client": client,
                 "qname": qname,
                 "qtype": qtype,
